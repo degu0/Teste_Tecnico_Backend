@@ -1,27 +1,14 @@
-import z from "zod";
+import { z } from "zod";
 import { db } from "../database/connections";
+import { randomUUID } from "crypto";
+
+interface User {
+  id: string;
+  email: string;
+  name?: string;
+}
 
 export const walletAccountController = {
-  getAllAccounts: {
-    schema: {
-      tags: ["wallet_account"],
-      description: "List all wallet accounts",
-      response: {
-        200: z.array(
-          z.object({
-            id: z.string(),
-            user_id: z.string(),
-            balance: z.number(),
-          })
-        ),
-      },
-    },
-    handler: async (request, reply) => {
-      const accounts = await db("wallet_account").select("*");
-      return accounts;
-    },
-  },
-
   getAccountByUserId: {
     schema: {
       tags: ["wallet_account"],
@@ -29,29 +16,36 @@ export const walletAccountController = {
       response: {
         200: z.object({
           id: z.string().uuid(),
-          user_id: z.string().uuid(),
+          name: z.string(),
           balance: z.number(),
         }),
       },
     },
     handler: async (request, reply) => {
-      const user = request.user as any;
+      await request.jwtVerify();
+      const user = request.user as User;
+
+      if (!user || !user.id) {
+        return reply.status(401).send({ error: "User not authenticated" });
+      }
+
       const account = await db("wallet_account")
+        .innerJoin("users", "users.id", "wallet_account.user_id")
+        .select("users.name", "wallet_account.id", "wallet_account.balance")
         .where("user_id", user.id)
         .first();
 
-      if (!account)
-        return reply.status(404).send({ error: "Account not found" });
+      if (!account) return reply.status(404).send({ error: "Account not found" });
+
       return account;
     },
   },
 
-  moneyTransfer: {
+  transfer: {
     schema: {
       tags: ["wallet_account"],
       description: "Money transfer by user id",
       body: z.object({
-        sender: z.union([z.string().uuid(), z.string().email()]),
         recipient: z.union([z.string().uuid(), z.string().email()]),
         value: z.number().positive(),
       }),
@@ -64,8 +58,14 @@ export const walletAccountController = {
       },
     },
     handler: async (request, reply) => {
-      const { sender, recipient, value } = request.body as {
-        sender: string;
+      await request.jwtVerify();
+      const user = request.user as User;
+
+      if (!user || !user.id) {
+        return reply.status(401).send({ error: "User not authenticated" });
+      }
+
+      const { recipient, value } = request.body as {
         recipient: string;
         value: number;
       };
@@ -82,43 +82,56 @@ export const walletAccountController = {
         return reply.status(400).send({ error: "Recipient not found!" });
       }
 
-      const validateSender = await findUser(sender);
-      if (!validateSender) {
-        return reply.status(400).send({ error: "Sender not found!" });
+      try {
+        let senderAccount;
+
+        await db.transaction(async (trx) => {
+          senderAccount = await trx("wallet_account").where("user_id", user.id).first();
+          const recipientAccount = await trx("wallet_account")
+            .where("user_id", validateRecipient.id)
+            .first();
+
+          if (!senderAccount || !recipientAccount) {
+            throw new Error("Wallet account not found!");
+          }
+
+          if (senderAccount.balance < value) {
+            throw new Error("Insufficient funds");
+          }
+
+          await trx("wallet_account")
+            .update({ balance: senderAccount.balance - value })
+            .where("id", senderAccount.id);
+
+          await trx("history").insert({
+            id: randomUUID(),
+            account_id: senderAccount.id,
+            type: "send",
+            value,
+            created_at: new Date(),
+          });
+
+          await trx("wallet_account")
+            .update({ balance: recipientAccount.balance + value })
+            .where("id", recipientAccount.id);
+
+          await trx("history").insert({
+            id: randomUUID(),
+            account_id: recipientAccount.id,
+            type: "receive",
+            value,
+            created_at: new Date(),
+          });
+        });
+
+        return reply.status(200).send({
+          id: senderAccount!.id,
+          user_id: user.id,
+          balance: senderAccount!.balance - value,
+        });
+      } catch (err: any) {
+        return reply.status(400).send({ error: err.message });
       }
-
-      if (validateSender.id === validateRecipient.id) {
-        return reply
-          .status(400)
-          .send({ error: "Sender cannot send to yourself" });
-      }
-
-      const senderAccount = await db("wallet_account")
-        .where("user_id", validateSender.id)
-        .first();
-
-      const recipientAccount = await db("wallet_account")
-        .where("user_id", validateRecipient.id)
-        .first();
-
-      if (!senderAccount || !recipientAccount) {
-        return reply.status(400).send({ error: "Wallet account not found!" });
-      }
-
-      if (senderAccount.balance < value) {
-        return reply.status(400).send({ error: "Insufficient funds" });
-      }
-
-      await db("wallet_account")
-        .update({ balance: senderAccount.balance - value })
-        .where("id", senderAccount.id);
-
-      const [updatedRecipient] = await db("wallet_account")
-        .update({ balance: recipientAccount.balance + value })
-        .where("id", recipientAccount.id)
-        .returning(["id", "user_id", "balance"]);
-
-      return reply.status(200).send(updatedRecipient);
     },
   },
 };

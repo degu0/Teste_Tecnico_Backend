@@ -2,7 +2,6 @@ import { z } from "zod";
 import { randomUUID } from "crypto";
 import argon2 from "argon2";
 import { db } from "../database/connections";
-import fastify from "fastify";
 
 async function hashPassword(plain: string) {
   return await argon2.hash(plain, {
@@ -34,41 +33,21 @@ export const usersController = {
         password: string;
       };
 
-      const existingUser = await db("users").where("email", email).first();
+      const user = await db("users").where("email", email).first();
 
       if (
-        !existingUser ||
-        !(await argon2.verify(existingUser.password, password))
+        !user ||
+        !(await argon2.verify(user.password, password))
       ) {
         return reply.code(401).send({ error: "Credenciais inválidas" });
       }
 
       const token = await reply.jwtSign(
-        { id: existingUser.id, email: existingUser.email },
+        { id: user.id, email: user.email },
         { expiresIn: "1h" }
       );
 
       return reply.send({ token });
-    },
-  },
-
-  getAllUsers: {
-    schema: {
-      tags: ["users"],
-      description: "List users",
-      response: {
-        200: z.array(
-          z.object({
-            id: z.string(),
-            name: z.string(),
-            email: z.string().email(),
-          })
-        ),
-      },
-    },
-    handler: async () => {
-      const users = await db("users").select("*");
-      return users;
     },
   },
 
@@ -103,8 +82,8 @@ export const usersController = {
         password: string;
       };
 
-      const existingUser = await db("users").where("email", email).first();
-      if (existingUser)
+      const user = await db("users").where("email", email).first();
+      if (user)
         return reply.status(400).send({ error: "Email already exists" });
 
       const hashedPassword = await hashPassword(password);

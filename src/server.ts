@@ -7,6 +7,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-
 import dotenv from "dotenv";
 import { userRoutes } from './routes/userRoutes';
 import { walletAccountRoutes } from './routes/walletAccountRoutes';
+import { historyRoutes } from './routes/historyRoutes';
 
 
 dotenv.config();
@@ -43,6 +44,7 @@ app.register(fastifySwaggerUi, {
 
 app.register(userRoutes);
 app.register(walletAccountRoutes);
+app.register(historyRoutes)
 
 
 const start = async () => {
